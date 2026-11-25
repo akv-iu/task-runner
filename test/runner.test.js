@@ -143,7 +143,8 @@ test('daily cleanup reports kept worktrees when the list changes, not every day'
   await f.runner.housekeeping();
   assert.equal(f.posts.length, 2, 'a changed list is posted');
   await f.runner.housekeeping(undefined, true);
-  assert.equal(f.posts.length, 3, 'a cleanup command always answers');
+  assert.equal(f.posts.length, 4, 'a cleanup command always answers');
+  assert.match(f.posts[2].text, /Cleaning up old logs/, 'first saying it started, then with the result');
 });
 
 test('a greeting saved by the old parser recovers into the menu without choosing an engine', async () => {

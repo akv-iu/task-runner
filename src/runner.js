@@ -560,6 +560,7 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
     if (cleaning) return always ? jobs.post('Cleanup is already running.', threadTs) : undefined;
     cleaning = true;
     try {
+      if (always) await jobs.post('Cleaning up old logs, media and idle worktrees. The result follows in this thread.', threadTs);
       const result = await cleanup(state);
       logEvent('cleanup', result);
       // The daily pass repeats the kept list only when it changes, so one old worktree is not a daily ping.

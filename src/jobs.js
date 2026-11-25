@@ -444,6 +444,8 @@ function createJobs({ client, state, choices, context }) {
 
   // Read-only and quick, so it runs immediately instead of waiting in the queue.
   async function runCheck(threadTs) {
+    // GitHub takes about a minute for a full list; answer first so a silent wait never looks broken.
+    await post('Checking your open PRs on GitHub. The summary follows in this thread in about a minute.', threadTs);
     const summary = await runCheckPrs();
     await post(summary, threadTs);
     await ping(config.healthchecks.check);

@@ -4,7 +4,7 @@ const path = require('node:path');
 const { load, memoryFs, flush } = require('./helpers');
 const { weekRange } = require('../src/week');
 
-function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetchResponse, shotError = false, mail = false, mailError = false, prState = 'OPEN', listMyOpenPrs } = {}) {
+function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetchResponse, shotError = false, mail = false, mailError = false, prState = 'OPEN', listMyOpenPrs, checkPrs } = {}) {
   const fs = memoryFs(), posts = [], uploads = [], runs = [], emails = [];
   const config = { root: 'D:/review', projects: 'D:/review', evidenceRoot: 'D:/review/evidence',
     slack: { channelId: 'C', botToken: 'fake' }, gmail: { sendReports: mail }, healthchecks: {}, repos: [{ key: 'FE', slug: 'o/fe' }] };
@@ -23,6 +23,7 @@ function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetch
     './test-shots': { checksScreenshot: async (_, file) => { fs.writeFileSync(file, 'image'); if (shotError) throw new Error('browser unavailable'); },
       testsSummaryImage: async (_, file) => fs.writeFileSync(file, 'image') },
     './gmail': { sendSelfReport: async (_state, report) => { emails.push(report); if (mailError) throw new Error('Mail offline'); return { status: 'sent' }; } },
+    ...(checkPrs ? { './check-prs': checkPrs } : {}),
   }, { fetch: async () => fetchResponse || ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }) });
   const jobs = createJobs({ state,
     client: { chat: { postMessage: async (p) => { if (post) await post(p); posts.push(p.text); return { ts: '1.0' }; } },
@@ -32,6 +33,19 @@ function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetch
   return { jobs, state, fs, config, pr, posts, uploads, runs, emails };
 }
 const message = { ts: '123.456', thread_ts: '100.000', files: [] };
+
+test('check prs answers at once, before GitHub has replied', async () => {
+  let reply;
+  const github = new Promise((resolve) => { reply = resolve; });
+  const f = fixture({ checkPrs: { needsFix: () => false, runCheckPrs: () => github } });
+  const done = f.jobs.runCheck('100.000');
+  await flush();
+  assert.equal(f.posts.length, 1, 'one reply while GitHub is still answering');
+  assert.match(f.posts[0], /Checking your open PRs/);
+  reply('*PR check*: No open PRs.');
+  await done;
+  assert.equal(f.posts.at(-1), '*PR check*: No open PRs.');
+});
 
 test('ready commands cannot change GitHub state or upload evidence', async () => {
   const f = fixture();

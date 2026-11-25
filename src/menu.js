@@ -25,7 +25,7 @@ const GROUPS = [
       send: 'resolve all prs', example: 'resolve all prs',
       where: 'The channel.', code: 'Yes, on several PRs.' },
     { value: 'check', label: 'Check my PRs', hint: 'Status of your PRs. No changes.',
-      does: 'Lists your open PRs with conflicts, review decisions and CI status. Also runs on its own every Thursday.',
+      does: 'Lists your open PRs with conflicts, review decisions and CI status. It answers at once, then posts the list in its thread in about a minute. Also runs on its own every Thursday.',
       send: 'check prs', example: 'check prs', where: 'The channel.', code: 'No.' },
   ] },
   { label: 'Reply inside a task thread', items: [

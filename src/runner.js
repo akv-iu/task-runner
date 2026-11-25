@@ -210,7 +210,7 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
         existing = pendingFix(); // Another batch may have queued this PR while Slack replied.
         if (!existing) {
           const child = { id: top.ts, message: { ts: top.ts, thread_ts: top.ts, files: [] },
-            command: { type: 'fix', pr: pr.number, notes: 'Resolve merge conflicts, requested changes, human review feedback and failing checks on this PR. Compare development failures before changing unrelated code.' },
+            command: { type: 'fix', pr: pr.number, notes: 'Resolve merge conflicts, requested changes, human review feedback and failing checks or quality gates on this PR, all in this PR. A check that also fails on development is still fixed here, with the smallest change.' },
             pr: { ...pr }, engine: record.engine, stage: 'queued', batchThreadTs: t };
           child.context = contextFor(child);
           state.requests.push(child);

@@ -242,7 +242,7 @@ Find your situation below and send the message in the Task Runner channel. Comma
 | Same, but you want it to read the review itself | `fix pr 123` | Fixes every review comment that is not yet addressed, starting with feedback newer than your last push |
 | Some review comments, but not all | `fix pr 123 only the rename comment; leave the chart as it is` | Makes only the part you name |
 | Conflicts and review comments | `fix pr 123` | Handles both |
-| Failing CI checks | `fix pr 123 fix the failing <check name>`, or `fix pr 123` | Fixes failures this PR causes. Failures that also happen on development are reported, not fixed |
+| Failing CI checks or quality gate | `fix pr 123 fix the failing quality gate` (name the check if you know it) | Fixes them in this PR, even when the cause is outside its diff. Plain `fix pr 123` fixes only failures this PR causes and reports the rest |
 | The reviewer asked a question, not for a change | `ask For FE #123, the reviewer asks <question>. What should I answer?` | No code changes. You get findings and a draft reply |
 | Several PRs need attention | `check prs` to see them, then `resolve all prs` | Starts one fix per PR that has conflicts, review comments or failing CI, each in its own thread |
 
@@ -276,7 +276,7 @@ It never merges, approves or marks a PR ready for review, never comments or repl
 | Task screenshot (optional note) | Asks Claude or Codex, then fixes, tests, opens draft PRs, posts checks and test screenshots, saves evidence in its local folder |
 | `hi` / `hello` / `help` / `menu` | Shows the same grouped command menu that is pinned in the channel. Picking an option privately shows what it does, what to send, where to send it and whether it changes code. Picking never starts work |
 | `resolve conflicts pr <n>` | Resolves only merge conflicts, runs focused checks and pushes the existing PR branch. It does not read review comments; no unrelated CI repairs, full suite or UI evidence |
-| `fix pr <n> [notes]` | Fixes the exact scope in your notes. Without notes it fixes current blockers: merge conflicts, review comments not yet addressed (newest first) and failing checks this PR causes. Lists which review comments it handled. Uses focused validation and preserves the existing PR |
+| `fix pr <n> [notes]` | `<n>` can also be a pasted PR link, with or without `pr`. Fixes the exact scope in your notes, in the same PR. Without notes it fixes current blockers: merge conflicts, review comments not yet addressed (newest first) and failing checks this PR causes. Lists which review comments it handled. Uses focused validation and preserves the existing PR |
 | `ready pr <n>` | Disabled by AGENTS.md; you mark PRs ready on GitHub yourself |
 | `check prs` | Runs the PR check now |
 | `report` | Writes this week's recorded work report now, including dated fixes/evidence on older tasks |

@@ -47,7 +47,7 @@ The run prompt lists each clone's local path.
 
 - Branch: use the unique branch assigned by the runner for a new task. For a fix, keep its PR branch. For manual runs only: `<FirstName>_<verb>_<short_description>` with the owner's first name (e.g. `Alex_fix_tool_charts_match_tools_list`).
 - Title: starts with the owner's first name, then plain words with spaces (e.g. `Alex Fix dashboard tool charts to match the Tools List`).
-- One change per PR. File an unrelated bug you find as its own task instead of fixing it here.
+- One change per PR. File an unrelated bug you find as its own task instead of fixing it here. The exception is the PR's own checks: when the owner asks to fix a PR's failing checks or quality gate, fix them in that PR even when the cause is outside its diff (for example a test broken by newer development code). Propose a separate PR only when that fix would change unrelated production behavior or be too large to review with the PR, and say why.
 - Test under each user role the change affects (for example Owner, Admin and Volunteer) and in dark mode, and name the roles you used under How to test.
 - If a touched file carries a version comment, bump it. Do not invent a version for a file without one.
 - Commits: HGNRest needs a conventional prefix (`fix:`, `feat:`, `chore:`, `test:`, `refactor:`, `docs:`, `style:`, `perf:`, `build:`, `ci:`, `revert:`) and a first line under 140 characters. Frontend commits may use plain messages.

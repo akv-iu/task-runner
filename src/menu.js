@@ -14,7 +14,7 @@ const GROUPS = [
   { label: 'Your PRs', items: [
     { value: 'fix', label: 'Fix one PR', hint: 'Makes the change you describe on an open PR.',
       does: 'Makes only the change you describe on that PR, tests it and pushes. With no description it fixes what blocks the PR: conflicts, review comments not yet addressed, or failing CI. Use this when a reviewer requested changes. The summary lists which comments it handled.',
-      send: 'fix pr, the PR number, then what to change.', example: 'fix pr 123 make the legend stop overlapping the chart',
+      send: 'fix pr, the PR number or a pasted PR link, then what to change. The change goes into that same PR.', example: 'fix pr 123 make the legend stop overlapping the chart',
       where: 'The channel.', code: 'Yes. It pushes to that PR.' },
     { value: 'conflicts', label: 'Fix merge conflicts', hint: 'Only resolves conflicts with development.',
       does: 'Merges development into the PR and resolves only the conflicts. It does not read review comments; use Fix one PR for those.',
@@ -77,7 +77,7 @@ const SITUATIONS = [
     { when: 'Only merge conflicts', cmd: 'resolve conflicts pr 123', type: 'fix' },
     { when: 'Reviewer requested changes', cmd: 'fix pr 123 <what the reviewer asked>', type: 'fix', after: 'or just `fix pr 123` to fix every comment not yet addressed' },
     { when: 'Merge conflicts and review comments', cmd: 'fix pr 123', type: 'fix' },
-    { when: 'Failing CI checks', cmd: 'fix pr 123 fix the failing <check name>', type: 'fix' },
+    { when: 'Failing CI checks or quality gate', cmd: 'fix pr 123 fix the failing quality gate', type: 'fix', after: '(fixed in the same PR)' },
     { when: 'Reviewer asked a question, not for a change', cmd: 'ask For FE #123, the reviewer asks <question>', type: 'discuss' },
     { when: 'Several PRs need attention', cmd: 'check prs', type: 'check', after: 'to see them, then `resolve all prs`' },
   ] },

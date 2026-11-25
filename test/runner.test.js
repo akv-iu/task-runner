@@ -22,7 +22,8 @@ function fixture(saved, options = {}) {
     },
   };
   const { createRunner } = load('src/runner.js', {
-    './config': { config: { projects: 'D:/test', slack: { userId: 'U', channelId: 'C' } } },
+    './config': { config: { projects: 'D:/test', slack: { userId: 'U', channelId: 'C' },
+      repos: [{ key: 'FE', slug: 'o/fe' }, { key: 'BE', slug: 'o/be' }] } },
     '@slack/bolt': { App: class {} },
     ...(options.cleanup ? { './cleanup': options.cleanup } : {}),
   }, { console: { error() {}, log() {} } });
@@ -216,6 +217,18 @@ test('another fix request reuses the latest interrupted workspace for that PR', 
   await f.runner.receive({ ts: '2.000', text: 'resolve conflicts pr 12' }); await flush();
   await f.click(questionFor(f, '2.000'));
   assert.deepEqual(f.contexts[0], context);
+});
+
+test('a pasted PR link starts a fix on that repo, and a link to another repo matches nothing', async () => {
+  const f = fixture();
+  await f.runner.receive({ ts: '2.000', text: 'Fix PR <https://github.com/o/be/pull/12|https://github.com/o/be/pull/12> fix the failing gate' }); await flush();
+  await f.click(questionFor(f, '2.000'));
+  assert.equal(f.runKinds[0], 'fix', 'no discussion or approval step first');
+  assert.deepEqual([f.fixPrs[0].repo, f.fixPrs[0].number], ['BE', 12]);
+  const other = fixture();
+  await other.runner.receive({ ts: '3.000', text: 'fix https://github.com/someone/else/pull/12' }); await flush();
+  await other.click(questionFor(other, '3.000'));
+  assert.equal(other.fixPrs[0].repo, 'not configured', 'never FE #12 or BE #12 by number alone');
 });
 
 test('resume retains its assigned workspace even when an older task has different context', async () => {

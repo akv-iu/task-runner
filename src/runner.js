@@ -352,7 +352,10 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
       record.stage = 'selecting';
       state.save();
       if (['fix', 'ready'].includes(record.command.type)) {
-        record.pr ||= await jobs.pickPr(record.command.pr, t);
+        // A pasted link names its repo; a link to any other repo must not match FE or BE by number.
+        const slug = record.command.repoSlug?.toLowerCase();
+        const repo = slug && (config.repos.find((r) => r.slug.toLowerCase() === slug)?.key || 'not configured');
+        record.pr ||= await jobs.pickPr(record.command.pr, t, { repo });
         if (!record.pr) { finish(record); return; }
         state.save();
       }

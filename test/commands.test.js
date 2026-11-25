@@ -20,6 +20,19 @@ test('fix pr with notes', () => {
   });
 });
 
+test('a pasted PR link is a fix on that PR, not a discussion', () => {
+  // Slack delivers a pasted link as <url|text>.
+  const link = '<https://github.com/OneCommunityGlobal/HighestGoodNetworkApp/pull/5874|https://github.com/OneCommunityGlobal/HighestGoodNetworkApp/pull/5874>';
+  assert.deepEqual(parseCommand(`Fix PR ${link} fix the failing quality gate`, false),
+    { type: 'fix', pr: 5874, repoSlug: 'OneCommunityGlobal/HighestGoodNetworkApp', notes: 'fix the failing quality gate' });
+  assert.deepEqual(parseCommand('fix https://github.com/OneCommunityGlobal/HGNRest/pull/2451/files', false),
+    { type: 'fix', pr: 2451, repoSlug: 'OneCommunityGlobal/HGNRest', notes: '' });
+  assert.deepEqual(parseCommand(`resolve conflicts ${link}`, false),
+    { type: 'fix', pr: 5874, repoSlug: 'OneCommunityGlobal/HighestGoodNetworkApp', notes: 'Resolve merge conflicts only.' });
+  assert.equal(parseCommand('fix 2 bugs in the chart', false).type, 'discuss', 'a bare number without "pr" is not a PR');
+  assert.equal(parseCommand('fix conflicts on the chart', false).type, 'discuss');
+});
+
 test('image with no text is a new task', () => {
   assert.deepEqual(parseCommand('', true), { type: 'task', notes: '' });
 });

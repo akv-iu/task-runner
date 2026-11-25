@@ -1,0 +1,22 @@
+{
+  "name": "task-runner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Turns Slack messages into tested draft pull requests using Claude Code or Codex",
+  "license": "MIT",
+  "main": "src/runner.js",
+  "scripts": {
+    "start": "node src/runner.js",
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@slack/bolt": "^5.1.0",
+    "@slack/web-api": "^8.4.0",
+    "dotenv": "^18.0.10",
+    "googleapis": "^190.0.0",
+    "playwright-core": "^1.65.1"
+  }
+}

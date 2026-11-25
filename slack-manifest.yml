@@ -1,0 +1,29 @@
+# Paste into https://api.slack.com/apps > Create New App > From an app manifest.
+display_information:
+  name: Task Runner
+  description: Turns Slack messages into tested draft pull requests
+features:
+  bot_user:
+    display_name: Task Runner
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - files:read
+      - files:write
+      - groups:history
+      - groups:read
+      - channels:history
+      - channels:read
+      - pins:write
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.groups
+      - message.channels
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.secrets/
+node_modules/
+logs/
+state.json
+state.json.tmp
+.superpowers/
+tmp/
+bin/*.exe

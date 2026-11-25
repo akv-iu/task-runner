@@ -95,3 +95,85 @@ test('cleanup removes old junk but keeps live work, unsaved work and anything it
   assert.match(summary({ removed: nothing, kept: ['200: FE has uncommitted changes'] }), /Kept 1 idle worktree/, 'kept work is reported even when nothing was removed');
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('a junction at a cleanup root is never followed', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-roots-'));
+  const at = (...p) => path.join(root, ...p);
+  const old = new Date(Date.now() - 40 * 24 * 3600 * 1000);
+  const make = (file) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'x'); fs.utimesSync(file, old, old); };
+  // Each cleanup root is a junction into an archive the runner does not own.
+  make(at('archive', 'logs', 'old.log'));
+  make(at('archive', 'tmp', 'old.txt'));
+  make(at('archive', 'evidence', 'discussion-1', 'Images', 'a.png'));
+  make(at('archive', 'worktrees', '100', 'FE', 'a.js'));
+  fs.mkdirSync(at('runner')); fs.mkdirSync(at('projects'));
+  for (const [link, target] of [['runner/logs', 'logs'], ['runner/tmp', 'tmp'], ['projects/pr-evidence', 'evidence'], ['projects/worktrees', 'worktrees']]) {
+    fs.symlinkSync(at('archive', target), at(...link.split('/')), 'junction');
+  }
+  const config = { root: at('runner'), logsDir: at('runner', 'logs'), evidenceRoot: at('projects', 'pr-evidence'), projects: at('projects'), binDir: at('bin'), repos: [] };
+  const { cleanup } = load('src/cleanup.js', { './config': { config }, './guard': { findReal: () => 'git' } });
+  const state = { tasks: [{ id: '100', context: { worktreeRoot: at('projects', 'worktrees', '100') } }], requests: [] };
+  const result = await cleanup(state, { git: async (args, cwd) => (args[0] === 'rev-parse' ? cwd : '') });
+  for (const file of [['logs', 'old.log'], ['tmp', 'old.txt'], ['evidence', 'discussion-1', 'Images', 'a.png'], ['worktrees', '100', 'FE', 'a.js']]) {
+    assert.ok(fs.existsSync(at('archive', ...file)), `${file.join('/')} behind a root junction stays`);
+  }
+  assert.equal(result.removed.logs + result.removed.media + result.removed.worktrees.length, 0);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('anything cleanup cannot read is kept, never treated as missing', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-denied-'));
+  const at = (...p) => path.join(root, ...p);
+  const old = new Date(Date.now() - 40 * 24 * 3600 * 1000);
+  const age = (file) => fs.utimesSync(file, old, old);
+  for (const id of ['100', '200']) { fs.mkdirSync(at('projects', 'worktrees', id, 'FE'), { recursive: true }); age(at('projects', 'worktrees', id)); }
+  fs.mkdirSync(at('projects', 'pr-evidence', '5000', 'Images'), { recursive: true });
+  fs.writeFileSync(at('projects', 'pr-evidence', '5000', 'Images', 'a.png'), 'x');
+  for (const p of [['5000', 'Images', 'a.png'], ['5000', 'Images'], ['5000']]) age(at('projects', 'pr-evidence', ...p));
+  fs.mkdirSync(at('logs')); fs.writeFileSync(at('logs', 'old.log'), 'x'); age(at('logs', 'old.log'));
+  // Windows refuses access to these, the way a locked or permission-limited folder does.
+  // Folder 200 can be seen but not listed; the others cannot even be looked at.
+  const unseen = [at('projects', 'worktrees', '100', 'FE'), at('projects', 'pr-evidence', '5000', 'Images'), at('logs', 'old.log')];
+  const refuse = (real, paths) => (p, ...rest) => {
+    if (paths.some((d) => d.toLowerCase() === path.resolve(String(p)).toLowerCase())) throw Object.assign(new Error(`EACCES: permission denied, ${p}`), { code: 'EACCES' });
+    return real(p, ...rest);
+  };
+  const lockedFs = { ...fs, lstatSync: refuse(fs.lstatSync, unseen), readdirSync: refuse(fs.readdirSync, [...unseen, at('projects', 'worktrees', '200')]) };
+  const config = { root, logsDir: at('logs'), evidenceRoot: at('projects', 'pr-evidence'), projects: at('projects'), binDir: at('bin'), repos: [] };
+  const { cleanup } = load('src/cleanup.js', { 'node:fs': lockedFs, './config': { config }, './guard': { findReal: () => 'git' } });
+  const task = (id) => ({ id, context: { worktreeRoot: at('projects', 'worktrees', id) } });
+  const state = { tasks: [task('100'), task('200'), { id: 't5', folder: at('projects', 'pr-evidence', '5000') }], requests: [] };
+  const gitCalls = [];
+  const result = await cleanup(state, { git: async (args, cwd) => { gitCalls.push(cwd); return args[0] === 'rev-parse' ? cwd : ''; } });
+  assert.ok(fs.existsSync(at('projects', 'worktrees', '100')), 'an unreadable FE is not skipped as missing');
+  assert.ok(fs.existsSync(at('projects', 'worktrees', '200')), 'an unreadable worktree folder is not read as empty');
+  assert.ok(fs.existsSync(at('projects', 'pr-evidence', '5000', 'Images', 'a.png')), 'unreadable media stays');
+  assert.ok(fs.existsSync(at('logs', 'old.log')), 'an unreadable log stays');
+  assert.equal(gitCalls.length, 0);
+  assert.deepEqual([...result.kept], ['100: FE could not be checked (EACCES)', '200: the folder could not be checked (EACCES)']);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('untracked files count as work even when git is set to hide them', async () => {
+  const { execFileSync } = require('node:child_process');
+  const gitPath = require('../src/guard').findReal('git', 'no-bin-dir');
+  // The long-path form, so git's answer for the worktree top matches the folder name.
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cleanup-git-'));
+  const fe = path.join(root, 'projects', 'worktrees', '100', 'FE');
+  fs.mkdirSync(fe, { recursive: true });
+  const git = (...args) => execFileSync(gitPath, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: fe, encoding: 'utf8' });
+  git('init', '-q');
+  fs.writeFileSync(path.join(fe, 'a.js'), 'x');
+  git('add', 'a.js'); git('commit', '-q', '-m', 'first');
+  git('config', 'status.showUntrackedFiles', 'no');
+  fs.writeFileSync(path.join(fe, 'new.js'), 'unsaved work');
+  assert.equal(git('status', '--porcelain'), '', 'this setting hides new.js from a plain status');
+  const old = new Date(Date.now() - 40 * 24 * 3600 * 1000);
+  fs.utimesSync(path.dirname(fe), old, old);
+  const config = { root, logsDir: path.join(root, 'logs'), evidenceRoot: path.join(root, 'projects', 'pr-evidence'), projects: path.join(root, 'projects'), binDir: path.join(root, 'bin'), repos: [] };
+  const { cleanup } = load('src/cleanup.js', { './config': { config }, './guard': { findReal: () => gitPath } });
+  const result = await cleanup({ tasks: [{ id: '100', context: { worktreeRoot: path.dirname(fe) } }], requests: [] });
+  assert.ok(fs.existsSync(path.join(fe, 'new.js')));
+  assert.deepEqual([...result.kept], ['100: FE has uncommitted changes (new.js)']);
+  fs.rmSync(root, { recursive: true, force: true });
+});

@@ -14,7 +14,7 @@ function fixture(saved, options = {}) {
   const app = {
     action(pattern, fn) { if (pattern === 'task_menu') menuHandler = fn; else actionHandler = fn; }, message(fn) { messageHandler = fn; },
     client: {
-      chat: { postMessage: async (p) => { posts.push(p); return { ts: `${posts.length}.000` }; },
+      chat: { postMessage: async (p) => { if (options.slackDown?.()) throw new Error('slack is down'); posts.push(p); return { ts: `${posts.length}.000` }; },
         postEphemeral: async (p) => { posts.push({ ...p, ephemeral: true }); return {}; },
         update: options.update || (async () => { throw new Error('simulated cosmetic update failure'); }) },
       pins: { add: options.pinsAdd || (async (p) => { pins.push(p); }) },
@@ -126,11 +126,16 @@ test('the command menu is pinned once, edited in place, and repaired when unpinn
 });
 
 test('daily cleanup reports kept worktrees when the list changes, not every day', async () => {
-  let kept = ['200: FE has uncommitted changes'];
+  let kept = ['200: FE has uncommitted changes'], down = true, attempts = 0;
   const { summary } = load('src/cleanup.js', { './config': { config: {} }, './guard': { findReal: () => 'git' } });
-  const f = fixture(undefined, { cleanup: { summary, cleanup: async () => ({ removed: { logs: 0, media: 0, worktrees: [] }, kept }) } });
+  const f = fixture(undefined, { slackDown: () => { attempts += 1; return down; },
+    cleanup: { summary, cleanup: async () => ({ removed: { logs: 0, media: 0, worktrees: [] }, kept }) } });
   await f.runner.housekeeping();
-  assert.equal(f.posts.length, 1);
+  assert.equal(attempts, 1);
+  assert.equal(f.posts.length, 0, 'Slack refused the warning');
+  down = false;
+  await f.runner.housekeeping();
+  assert.equal(f.posts.length, 1, 'a warning Slack refused is sent on the next pass');
   assert.match(f.posts[0].text, /Kept 1 idle worktree/);
   await f.runner.housekeeping();
   assert.equal(f.posts.length, 1, 'the same list is not posted again');

@@ -565,8 +565,9 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
       // The daily pass repeats the kept list only when it changes, so one old worktree is not a daily ping.
       const keptNow = result.kept.join('\n');
       const text = summary(always || keptNow !== lastKept ? result : { ...result, kept: [] }, always);
-      lastKept = keptNow;
       if (text) await jobs.post(text, threadTs);
+      // Only after Slack took it: a failed post is retried on the next pass.
+      lastKept = keptNow;
     } catch (error) {
       logEvent('cleanup_failed', { error: error.message });
       if (always) await jobs.post(`Cleanup failed: ${redact(error.message)}`, threadTs).catch(() => {});

@@ -59,6 +59,9 @@ const GROUPS = [
     { value: 'report', label: 'Weekly report', hint: 'Writes this week\'s report. Runs Fridays on its own.',
       does: 'Writes the weekly report paragraph from this week\'s recorded work and posts it here.',
       send: 'report', example: 'report', where: 'The channel.', code: 'No.' },
+    { value: 'media', label: 'This week\'s media', hint: 'Local paths of screenshots and videos since Sunday.',
+      does: 'Lists every screenshot and video saved in the evidence Images and Video folders since Sunday, grouped by PR, so you can attach them.',
+      send: 'media', example: 'media', where: 'Anywhere.', code: 'No.' },
     { value: 'cleanup', label: 'Clean up old files', hint: 'Old logs, media and idle worktrees. Runs daily.',
       does: 'Deletes logs older than 30 days, screenshots and videos older than 30 days in runner folders (notes stay) and worktrees of saved tasks idle for 14 days. Worktrees with unsaved work, or that no saved task owns, are kept and listed.',
       send: 'cleanup', example: 'cleanup', where: 'The channel.', code: 'No.' },
@@ -106,7 +109,7 @@ function menuMessage() {
     blocks: [
       mrkdwn('*Task Runner: what to send*\nFind your situation and send the message shown. Anything that changes code asks for Claude or Codex first. New work opens as draft PRs; a fix pushes to the PR you name and leaves its draft or ready state as it is.'),
       ...SITUATIONS.map((group) => mrkdwn([`*${group.label}*`, ...group.items.map(line)].join('\n'))),
-      mrkdwn('*Anytime:* `status` · `check prs` · `report` (also runs Fridays) · `cleanup` (also runs daily)'),
+      mrkdwn('*Anytime:* `status` · `check prs` · `media` (this week\'s screenshots and videos) · `report` (also runs Fridays) · `cleanup` (also runs daily)'),
       { type: 'actions', elements: [{ type: 'static_select', action_id: 'task_menu', placeholder: plain('Details for one command'),
         option_groups: GROUPS.map((group) => ({ label: plain(group.label),
           options: group.items.map((item) => ({ text: plain(item.label), description: plain(item.hint), value: item.value })) })) }] },

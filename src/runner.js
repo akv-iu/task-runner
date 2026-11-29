@@ -12,6 +12,7 @@ const path = require('node:path');
 const { logEvent, redact } = require('./log');
 const { prLink } = require('./format');
 const { cleanup, summary } = require('./cleanup');
+const { weekMedia } = require('./media');
 
 function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 }) {
   const { client } = app;
@@ -495,6 +496,7 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
     switch (command.type) {
       case 'check': return jobs.runCheck(t).catch((error) => jobs.post(`PR check failed: ${error.message}`, t));
       case 'cleanup': return housekeeping(t, true);
+      case 'media': return jobs.post(weekMedia(state), t);
       case 'status': {
         const details = [...active.values()].map(({ record, worker }) => `<https://app.slack.com/archives/${config.slack.channelId}/p${record.message.ts.replace('.', '')}|Task ${record.id}>: ${worker.status()}`);
         return jobs.post(`${active.size}/${maxConcurrent} active | waiting: ${queue.length} | discussions awaiting reply: ${state.requests.filter((r) => r.stage === 'waiting_reply').length} | paused for usage: ${state.requests.filter((r) => r.stage === 'waiting_usage').length} | interrupted: ${state.requests.filter((r) => r.stage === 'interrupted').length}\n${details.join('\n') || jobs.status()}`, t);

@@ -263,7 +263,7 @@ Send these as a reply in that task's thread.
 
 ### Anytime
 
-`status` shows what is running, queued or paused. `check prs` shows your PRs' GitHub status. `report` writes this week's report (it also runs on Fridays). `cleanup` removes old files (it also runs daily).
+`status` shows what is running, queued or paused. `check prs` shows your PRs' GitHub status. `media` lists the local paths of screenshots and videos saved since Sunday. `report` writes this week's report (it also runs on Fridays). `cleanup` removes old files (it also runs daily).
 
 ### What the runner never does
 
@@ -279,6 +279,7 @@ It never merges, approves or marks a PR ready for review, never comments or repl
 | `fix pr <n> [notes]` | `<n>` can also be a pasted PR link, with or without `pr`. Fixes the exact scope in your notes, in the same PR. Without notes it fixes current blockers: merge conflicts, review comments not yet addressed (newest first) and failing checks this PR causes. Lists which review comments it handled. Uses focused validation and preserves the existing PR |
 | `ready pr <n>` | Disabled by AGENTS.md; you mark PRs ready on GitHub yourself |
 | `check prs` | Runs the PR check now |
+| `media` (or `photos and videos`, `media this week`) | Lists the local path of every screenshot and video in the evidence `Images` and `Video` folders saved since Sunday 00:00, grouped by PR, newest first. Read-only |
 | `report` | Writes this week's recorded work report now, including dated fixes/evidence on older tasks |
 | `cleanup` | Runs the daily housekeeping now: deletes logs and `tmp` files older than 30 days, screenshots and videos older than 30 days in runner evidence folders (notes stay), and worktrees of saved tasks idle for 14 days. Rotates `runner.log` past 10 MB. Worktrees with any uncommitted change (lockfiles included), unpushed commits or extra files are kept and listed, as are job folders no saved task owns. Links and junctions are never followed. The daily pass repeats the kept list only when it changes |
 | `resolve all prs` / `resolve all prs under my name` / `fix all my prs` | Choose an engine once; queue fixes for your authored open FE/BE PRs with conflicts, changes requested, new human feedback or failing checks |

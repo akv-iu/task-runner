@@ -7,6 +7,11 @@ test('greetings open help locally, while questions remain discussions', () => {
   assert.equal(parseCommand('Hi, can you explain FE #123?', false).type, 'discuss');
 });
 
+test('media lists this week\'s files, but a sentence about videos is still a question', () => {
+  for (const text of ['media', 'Media this week', 'photos and videos', 'videos']) assert.equal(parseCommand(text, false).type, 'media');
+  assert.equal(parseCommand('why is the video blank?', false).type, 'discuss');
+});
+
 test('conflict command carries a narrow scope into the existing fix flow', () => {
   assert.deepEqual(parseCommand('resolve conflicts pr #123', false), { type: 'fix', pr: 123, notes: 'Resolve merge conflicts only.' });
   assert.deepEqual(parseCommand('fix merge conflicts on pr 123 keep both styles', true), { type: 'fix', pr: 123, notes: 'Resolve merge conflicts only. keep both styles' });

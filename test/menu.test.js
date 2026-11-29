@@ -5,7 +5,7 @@ const { parseCommand } = require('../src/commands');
 
 // The command each menu example must actually trigger; a menu that teaches a broken command is worse than none.
 const EXPECTED = { discuss: 'discuss', fix: 'fix', conflicts: 'fix', batch: 'resolve', check: 'check', instruct: 'discuss',
-  implement: 'implement', evidence: 'evidence', resume: 'resume', stop: 'stop', cancel: 'cancel', status: 'status', report: 'report', cleanup: 'cleanup' };
+  implement: 'implement', evidence: 'evidence', resume: 'resume', stop: 'stop', cancel: 'cancel', status: 'status', report: 'report', media: 'media', cleanup: 'cleanup' };
 
 test('menu fits Slack limits, explains every option, and its examples are real commands', () => {
   const select = menuMessage().blocks.find(block => block.type === 'actions').elements[0];

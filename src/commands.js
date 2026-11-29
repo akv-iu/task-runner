@@ -24,6 +24,7 @@ function parseCommand(text, hasImage) {
   if (/^report$/i.test(t)) return { type: 'report' };
   if (/^clean\s*up$/i.test(t)) return { type: 'cleanup' };
   if (/^status$/i.test(t)) return { type: 'status' };
+  if (/^(?:media|photos?(?:\s+and\s+videos?)?|videos?)(?:\s+this\s+week)?$/i.test(t)) return { type: 'media' };
   const resume = /^resume(?:\s+(codex|claude))?$/i.exec(t);
   if (resume) return { type: 'resume', engine: resume[1]?.toLowerCase() };
   if (/^stop$/i.test(t)) return { type: 'stop' };

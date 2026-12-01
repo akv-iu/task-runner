@@ -13,6 +13,33 @@ const { logEvent, redact } = require('./log');
 const { prLink } = require('./format');
 const { cleanup, summary } = require('./cleanup');
 const { weekMedia } = require('./media');
+const { recoveryAdvice } = require('./recovery');
+const { prReferences } = require('./discussion');
+
+// Replies that name the next command, so a refused request never ends in a guess.
+function noEvidenceTaskHint(refs) {
+  if (!refs.length) return 'Which PR? Send `capture evidence pr <number>`, or reply `capture evidence` in its task thread.';
+  const names = refs.map(r => (r.repo ? `${r.repo} #${r.number}` : `#${r.number}`)).join(', ');
+  return `I have no saved work for ${names}, so there is nothing to capture from. Capture works for PRs this runner created or fixed.`;
+}
+
+function noProposalHint(discussion, completed) {
+  if (discussion) return 'The last reply has no code-change proposal to approve. Describe the change you want in this thread; once I propose it, send `implement`.';
+  if (completed?.prs?.length) return `There is no proposal to approve here. To change this task's PR, send ${completed.prs.map(p => `\`fix pr ${p.number} <what to change>\``).join(' or ')}.`;
+  return 'There is no proposal to approve here. Send `ask <question or change>` first; once I propose a change, reply `implement` in that thread.';
+}
+
+const jobLabel = (r) => {
+  if (r.pr) return `${r.command.type} ${r.pr.repo} #${r.pr.number}`;
+  return r.command.pr ? `${r.command.type} #${r.command.pr}` : r.command.type;
+};
+
+function resumeHint(candidateCount, paused) {
+  if (!paused.length) return 'Nothing is paused or stopped, so there is nothing to resume.';
+  const lead = candidateCount ? 'Several jobs can be resumed.' : 'Nothing in this thread can be resumed.';
+  const list = paused.map((r) => `• ${r.link} (${r.stage === 'waiting_usage' ? 'usage pause' : 'stopped'})`).join('\n');
+  return `${lead} Reply \`resume\` in the thread of the one you want, or use its Resume button:\n${list}`;
+}
 
 function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 }) {
   const { client } = app;
@@ -252,8 +279,9 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
       }
       if (result?.status === 'blocked') {
         record.stage = 'interrupted';
+        record.engine = result.engine || record.engine;
         state.save();
-        await jobs.post('Saved for recovery. Reply in this thread with `resume` to continue the existing work.', thread(record));
+        await jobs.post(`Saved for recovery. ${result.recovery ? 'Follow the recovery steps above before resuming.' : recoveryAdvice({ message: result.reason || '' }, record.engine)}`, thread(record));
         await batchUpdate(record, `blocked: ${redact(result.reason || 'see the work thread')}`);
         logEvent('job_blocked', { id: record.id, reason: result.reason });
         return;
@@ -284,12 +312,13 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
         logEvent('job_cancelled', { id: record.id });
       } else {
         record.stage = 'interrupted';
+        record.engine = error.engine || record.engine;
         state.save();
-        await jobs.post(`Job interrupted: ${redact(error.message)}. Saved for recovery; reply in this thread with \`resume\`.`, thread(record)).catch(() => {});
+        await jobs.post(`Job interrupted: ${redact(error.message).slice(0, 1200)}\nSaved work is kept.${error.recovery ? '' : `\n${recoveryAdvice(error, error.engine || record.engine)}`}`, thread(record)).catch(() => {});
         logEvent('job_interrupted', { id: record.id, error: error.message, stack: error.stack });
       }
       if (!record.redirectRequested) await batchUpdate(record, error.name === 'UsageLimitError' ? 'paused for usage; resume in its work thread.'
-        : error.name === 'AbortError' ? 'stopped; any already pushed changes are kept.' : `interrupted: ${redact(error.message)}; resume in its work thread.`);
+        : error.name === 'AbortError' ? 'stopped; any already pushed changes are kept.' : `interrupted: ${redact(error.message).slice(0, 500)}; see recovery steps in its work thread.`);
     } finally {
       worker.done();
       active.delete(record.id);
@@ -369,7 +398,7 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
     } catch (error) {
       record.stage = 'interrupted';
       state.save();
-      await jobs.post(`Could not prepare the job: ${error.message}. Saved for recovery after restart.`, thread(record)).catch(() => {});
+      await jobs.post(`Could not prepare the job: ${redact(error.message).slice(0, 1200)}\nSaved for recovery.\n${recoveryAdvice(error, record.engine)}`, thread(record)).catch(() => {});
     } finally { preparing.delete(record.id); }
   }
 
@@ -388,7 +417,9 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
     }
     const discussion = message.thread_ts && state.requests.find((r) => r.command.type === 'discuss' && thread(r) === t);
     const task = message.thread_ts && state.requests.find((r) => ['task', 'fix', 'evidence'].includes(r.command.type) && thread(r) === t);
-    const completed = message.thread_ts && state.tasks.findLast(task => task.threadTs === t || task.threadIds?.includes(t));
+    // A discussion linked to a saved task by its PR reaches that task too, so its suggested commands work here.
+    const completed = message.thread_ts && (state.tasks.findLast(task => task.threadTs === t || task.threadIds?.includes(t)) ||
+      (discussion?.relatedTaskId && state.tasks.find(task => task.id === discussion.relatedTaskId)));
     if (discussion && completed) {
       discussion.relatedTaskId = completed.id;
       discussion.relatedPrs = completed.prs;
@@ -417,13 +448,17 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
           : 'Instruction saved for the existing task; it will be included when its worker starts.', t);
     }
     if (command.type === 'evidence') {
-      if (!completed?.context) {
+      // Outside a task thread, a named PR still identifies the saved work to capture.
+      const refs = prReferences(command.notes || '', config.repos);
+      const saved = completed?.context ? completed
+        : state.tasks.findLast(x => x.context && x.prs?.some(p => refs.some(r => r.number === p.number && (!r.repo || r.repo === p.repo))));
+      if (!saved) {
         state.save();
-        return jobs.post('Reply in the completed task thread with `capture evidence` so I can reuse its PR, saved workspace and ports.', t);
+        return jobs.post(noEvidenceTaskHint(refs), t);
       }
       if (discussion && !active.has(discussion.id) && !preparing.has(discussion.id)) finish(discussion);
-      const record = { id: message.ts, message, command, stage: 'selecting', taskId: completed.id,
-        context: completed.context, engine: completed.engine || discussion?.engine || state.lastEngine };
+      const record = { id: message.ts, message, command, stage: 'selecting', taskId: saved.id,
+        context: saved.context, engine: saved.engine || discussion?.engine || state.lastEngine };
       state.requests.push(record);
       state.save();
       void prepare(record);
@@ -437,13 +472,13 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
     }
     if (command.type === 'cancel') {
       state.save();
-      if (!discussion) return jobs.post('Reply with `cancel` in the discussion thread you want to close.', t);
+      if (!discussion) return jobs.post('`cancel` closes a discussion, and there is none here. To stop a running job, send `stop`; a paused job has a Cancel button in its thread.', t);
       finish(discussion);
       return jobs.post('Discussion closed. Saved files are kept.', t);
     }
     if (command.type === 'implement') {
       state.save();
-      if (!discussion || discussion.stage !== 'waiting_reply' || !discussion.proposal) return jobs.post('There is no current code-change proposal to approve here. Ask your question in a thread first.', t);
+      if (!discussion || discussion.stage !== 'waiting_reply' || !discussion.proposal) return jobs.post(noProposalHint(discussion, completed), t);
       preparing.add(discussion.id);
       try {
         const proposal = discussion.proposal;
@@ -503,7 +538,10 @@ function createRunner({ app, state, jobsFactory = createJobs, maxConcurrent = 2 
       }
       case 'resume': {
         const candidates = state.requests.filter((r) => ['waiting_usage', 'interrupted'].includes(r.stage) && (!message.thread_ts || thread(r) === t));
-        if (candidates.length !== 1) return jobs.post('Reply in the paused task thread with `resume`, or use its Resume / Switch Engine buttons.', t);
+        if (candidates.length !== 1) {
+          const paused = state.requests.filter((r) => ['waiting_usage', 'interrupted'].includes(r.stage));
+          return jobs.post(resumeHint(candidates.length, paused.map((r) => ({ ...r, link: jobLink(thread(r), jobLabel(r)) }))), t);
+        }
         const record = candidates[0];
         if (preparing.has(record.id)) return jobs.post('Use the existing Resume button in this thread to finish recovery.', t);
         record.engine = command.engine || record.engine;

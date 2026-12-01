@@ -359,6 +359,26 @@ test('a blocked engine result remains saved and resumes only on request', async 
   assert.equal(f.state.requests.length, 0);
 });
 
+test('interrupted jobs post recovery steps, redact the error, and keep their workspace', async () => {
+  const f = fixture(undefined, { run: async () => { throw Object.assign(new Error('spawn ENAMETOOLONG xoxb-private-token'), { code: 'ENAMETOOLONG' }); } });
+  await f.send(); await flush(); await f.click(questionFor(f, '1.000')); await flush();
+  const failure = f.posts.find(p => p.text?.startsWith('Job interrupted:'));
+  assert.equal(failure.thread_ts, '1.000');
+  assert.match(failure.text, /Why:[\s\S]*too long[\s\S]*Next:[\s\S]*stdin-prompt fix/);
+  assert.doesNotMatch(failure.text, /xoxb-private-token/);
+  assert.equal(f.state.requests[0].stage, 'interrupted');
+  assert.ok(f.state.requests[0].context.worktreeRoot);
+});
+
+test('recovery keeps the actual failed engine after a fallback', async () => {
+  const f = fixture(undefined, { run: async () => { throw Object.assign(new Error('codex not found on PATH'), { engine: 'codex' }); } });
+  await f.send(); await flush(); await f.click(questionFor(f, '1.000')); await flush();
+  assert.equal(f.state.requests[0].engine, 'codex');
+  const failure = f.posts.find(p => p.text?.startsWith('Job interrupted:'));
+  assert.match(failure.text, /resume claude/);
+  assert.doesNotMatch(failure.text, /resume codex/);
+});
+
 const proposal = { kind: 'fix', summary: 'Add a missing boundary test.', pr: { repo: 'FE', number: 123, state: 'OPEN' } };
 
 test('discussion follow-ups keep the selected engine and only implement approves code changes', async () => {
@@ -456,7 +476,14 @@ test('a discussion without a code proposal cannot be approved into a write job',
   await f.runner.receive({ ts: '2.000', thread_ts: '1.000', text: 'implement' });
   assert.equal(f.runs.length, 0);
   assert.equal(f.state.requests[0].stage, 'waiting_reply');
-  assert.ok(f.posts.some(p => p.text.includes('no current code-change proposal')));
+  assert.ok(f.posts.some(p => p.text.includes('no code-change proposal') && p.text.includes('send `implement`')));
+});
+
+test('implement in a completed task thread names the fix command for its PR', async () => {
+  const f = fixture(); f.state.tasks.push(completedTask());
+  await f.runner.receive({ ts: '2.000', thread_ts: '1.000', text: 'implement' }); await flush();
+  assert.equal(f.runs.length, 0);
+  assert.ok(f.posts.some(p => p.text?.includes('`fix pr 5874 <what to change>`')));
 });
 
 test('task-thread instructions interrupt only that worker and resume its saved work', async () => {
@@ -570,8 +597,41 @@ test('questions after completion retain the task PR and saved-work references', 
 test('evidence requests without a saved task ask for the task thread instead of inventing scope', async () => {
   const f = fixture();
   await f.runner.receive({ ts: '2.000', text: 'capture evidence' }); await flush();
+  await f.runner.receive({ ts: '3.000', text: 'capture evidence pr 999' }); await flush();
   assert.equal(f.runs.length, 0);
-  assert.ok(f.posts.some(p => p.text.includes('completed task thread')));
+  assert.ok(f.posts.some(p => p.text.includes('`capture evidence pr <number>`')));
+  assert.ok(f.posts.some(p => p.text.includes('no saved work for #999')));
+});
+
+test('a top-level evidence request that names a saved PR captures it without the task thread', async () => {
+  const f = fixture(); f.state.tasks.push(completedTask());
+  await f.runner.receive({ ts: '2.000', text: 'take screenshots of pr 5874' }); await flush();
+  assert.deepEqual(f.runKinds, ['evidence']);
+  assert.equal(f.contexts[0].id, 'old');
+});
+
+test('resume that matches no single job lists what can be resumed', async () => {
+  const none = fixture();
+  await none.runner.receive({ ts: '1.000', text: 'resume' }); await flush();
+  assert.ok(none.posts.some(p => p.text.includes('nothing to resume')));
+  const requests = ['1.000', '2.000'].map((id, i) => ({ id, stage: 'interrupted', message: { ts: id }, command: { type: 'fix', pr: 10 + i } }));
+  const f = fixture(JSON.stringify({ handled: ['1.000', '2.000'], requests }));
+  await f.runner.receive({ ts: '3.000', text: 'resume' }); await flush();
+  assert.equal(f.runs.length, 0);
+  const list = f.posts.find(p => p.text.includes('Several jobs can be resumed')).text;
+  assert.match(list, /p1000\|fix #10>[\s\S]*p2000\|fix #11>/);
+});
+
+test('a top-level discussion linked to a saved task by its PR can capture evidence in its own thread', async () => {
+  const f = fixture(); f.state.tasks.push(completedTask());
+  await f.runner.receive({ ts: '5.000', text: 'I need screenshots from pr 5874' }); await flush();
+  await f.click(questionFor(f, '5.000'));
+  // runDiscussion links the task when it finds the PR; the stub stands in for that.
+  f.state.requests.find(r => r.id === '5.000').relatedTaskId = 'old';
+  await f.runner.receive({ ts: '6.000', thread_ts: '5.000', text: 'capture evidence' }); await flush();
+  assert.equal(f.runKinds.at(-1), 'evidence');
+  assert.equal(f.contexts.at(-1).id, 'old');
+  assert.ok(!f.posts.some(p => p.text?.includes('completed task thread')));
 });
 
 test('evidence waits for an active fix on the same saved PR', async () => {

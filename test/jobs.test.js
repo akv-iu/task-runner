@@ -110,6 +110,30 @@ test('stop cancels a pending engine fallback without launching another engine', 
   assert.equal(f.runs.length, 1);
 });
 
+test('engine authentication failures offer login steps and remain resumable', async () => {
+  let question;
+  const f = fixture({ engine: async () => ({ status: 'auth', logPath: 'attempt.log' }),
+    choose: async (_, text) => { question = text; return 'stop'; } });
+  const result = await f.jobs.runFix(message, f.pr, '', 'claude');
+  assert.match(question, /Save for recovery[\s\S]*\/login[\s\S]*resume codex/);
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.engine, 'claude');
+  assert.match(result.recovery, /Why:[\s\S]*authenticate[\s\S]*resume/);
+});
+
+test('failed engines explain recognized CLI failures without publishing raw output', async () => {
+  const f = fixture({ engine: async (job, fs) => {
+    fs.writeFileSync(path.join(job.folder, 'result.json'), JSON.stringify({ status: 'blocked', blockedReason: 'Saved partial work.' }));
+    return { status: 'failed', logPath: 'attempt.log', output: 'unexpected argument --new xoxb-private-token' };
+  } });
+  const result = await f.jobs.runFix(message, f.pr, '', 'codex');
+  assert.equal(result.status, 'blocked');
+  assert.match(result.reason, /Saved partial work/);
+  assert.match(result.reason, /CLI rejected[\s\S]*compatible version[\s\S]*resume claude/);
+  assert.ok(f.posts.some(p => /compatible version/.test(p)));
+  assert.ok(f.posts.every(p => !p.includes('xoxb-private-token')));
+});
+
 test('stop aborts CI polling and keeps completed PR work recorded', async () => {
   let waiting = false;
   const f = fixture({ waitForChecks: (_, __, { signal }) => new Promise((resolve, reject) => {
@@ -127,9 +151,10 @@ test('failed report regeneration cannot publish an existing report', async () =>
   f.state.tasks.push({ title: 'Task', startedAt: new Date().toISOString(), folder: 'old', summary: 'Work' });
   const report = path.join(f.config.evidenceRoot, 'reports', weekRange(new Date()).label, 'report.txt');
   f.fs.writeFileSync(report, 'This week OLD REPORT');
-  await f.jobs.runReport({ threadTs: '1.0' });
+  const result = await f.jobs.runReport({ threadTs: '1.0' });
   assert.ok(!f.posts.some((p) => p.includes('OLD REPORT')));
   assert.ok(f.posts.some((p) => p.includes('report was not written')));
+  assert.equal(result.status, 'blocked', 'report failure stays available for resume');
   assert.equal(f.state.lastReportAt, undefined);
 });
 
@@ -419,6 +444,28 @@ test('completed-task discussions include the saved workspace and PR context', as
   assert.equal(saved.task.context.worktreeRoot, 'saved/workspace');
   assert.equal(saved.prs[0].number, 123);
   assert.equal(f.runs[0].readOnly, true);
+});
+
+test('discussions end with the command to send, only when it can run from that thread', async () => {
+  const engine = async () => ({ status: 'ok', finalMessage: JSON.stringify({ reply: 'Fresh screenshots are needed.', command: 'capture evidence of FE #123 in a new Images subfolder', proposal: null }) });
+  const turns = [{ role: 'user', text: 'I need screenshots from FE #123' }];
+  const f = fixture({ engine });
+  f.state.tasks.push({ id: 'old', title: 'Task', folder: 'saved', prs: [f.pr], context: { worktreeRoot: 'saved/workspace' } });
+  const record = { id: message.ts, message, engine: 'claude', turns: [...turns] };
+  await f.jobs.runDiscussion(record);
+  assert.equal(record.relatedTaskId, 'old');
+  assert.ok(f.posts.some(p => p.includes('To do this, reply here with:\ncapture evidence of FE #123 in a new Images subfolder')));
+
+  // No saved task for the PR: the capture command would only be refused, so it is not offered.
+  const g = fixture({ engine });
+  await g.jobs.runDiscussion({ id: message.ts, message, engine: 'claude', turns: [...turns] });
+  assert.ok(!g.posts.some(p => p.includes('To do this')));
+});
+
+test('a fix request for a merged PR says so and names the follow-up request', async () => {
+  const f = fixture({ prState: 'MERGED' });
+  assert.equal(await f.jobs.pickPr(123, '1.0'), null);
+  assert.ok(f.posts.some(p => p.includes('FE #123 is MERGED') && p.includes('`ask follow-up to FE #123: <what to change>`')));
 });
 
 test('fixes preserve every thread that can later request saved task evidence', async () => {

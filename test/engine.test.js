@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { buildEngineCommand, classifyExit } = require('../src/engine');
 const { reportPrompt, newTaskPrompt } = require('../src/prompts');
+const { Writable } = require('node:stream');
+const inputStream = () => new Writable({ write(chunk, encoding, callback) { callback(); } });
 
 // The runner's own root (drive letter normalized), not this file's __dirname.
 const { root } = require('../src/config').config;
@@ -13,7 +15,7 @@ const has = (args, ...seq) => {
 };
 
 test('claude command', () => {
-  const { cmd, args } = buildEngineCommand({
+  const { cmd, args, input } = buildEngineCommand({
     engine: 'claude', effort: 'high', prompt: 'do it', cwd: 'D:\\x', lastMessageFile: 'D:\\x\\last.txt',
   });
   assert.equal(cmd, 'claude');
@@ -23,7 +25,8 @@ test('claude command', () => {
   has(args, '--permission-mode', 'auto');
   has(args, '--settings', path.join(root, 'config', 'claude-settings.json'));
   has(args, '--append-system-prompt-file', path.join(root, 'AGENTS.md'));
-  assert.equal(args.at(-1), 'do it');
+  assert.ok(!args.includes('do it'));
+  assert.equal(input, 'do it');
 });
 
 test('codex command', () => {
@@ -101,7 +104,7 @@ test('spawn errors reject the engine promise and close its log', async () => {
   const { load } = require('./helpers');
   let ended = false;
   const log = new EventEmitter(); log.write = () => {}; log.end = () => { ended = true; };
-  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  const child = new EventEmitter(); child.stdin = inputStream(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   const { runEngine } = load('src/engine.js', {
     './config': { config: { root: '.', binDir: 'bin', logsDir: 'logs', models: { claude: 'mock' } } },
     './guard': { findReal: () => 'mock.exe' },
@@ -119,7 +122,7 @@ test('abort terminates the Windows process tree and waits for close', async () =
   const controller = new AbortController(), killed = [];
   const log = new EventEmitter(); log.write = () => {}; log.end = () => {};
   const child = new EventEmitter(); Object.assign(child, { pid: 12345, exitCode: null, signalCode: null,
-    stdout: new EventEmitter(), stderr: new EventEmitter() });
+    stdin: inputStream(), stdout: new EventEmitter(), stderr: new EventEmitter() });
   const { runEngine } = load('src/engine.js', {
     './config': { config: { root: '.', binDir: 'bin', logsDir: 'logs', models: { claude: 'mock' } } },
     './guard': { findReal: () => 'mock.exe' },
@@ -139,12 +142,13 @@ test('abort terminates the Windows process tree and waits for close', async () =
 
 test('Codex screenshot input cannot consume the task instructions as another image', () => {
   for (const imagePath of [undefined, 'D:\\task images\\screenshot.png']) {
-    const { args } = buildEngineCommand({ engine: 'codex', effort: 'high', prompt: 'Fix the screenshot issue',
+    const { args, input } = buildEngineCommand({ engine: 'codex', effort: 'high', prompt: 'Fix the screenshot issue',
       imagePath, cwd: root, lastMessageFile: path.join(root, 'last.txt') });
     const separator = args.indexOf('--');
     assert.ok(separator > 0);
     assert.equal(args.length - separator - 1, 1);
-    assert.match(args[separator + 1], /Fix the screenshot issue$/);
+    assert.equal(args[separator + 1], '-');
+    assert.match(input, /Fix the screenshot issue$/);
     if (imagePath) assert.equal(args[separator - 1], imagePath);
   }
 });
@@ -158,7 +162,7 @@ test('quiet engines send honest heartbeats, reset on milestones, and stop update
   const log = new EventEmitter(); log.write = () => {}; log.end = () => {};
   fs.createWriteStream = () => log;
   const child = new EventEmitter(); Object.assign(child, { pid: 123, exitCode: null, signalCode: null,
-    stdout: new EventEmitter(), stderr: new EventEmitter() });
+    stdin: inputStream(), stdout: new EventEmitter(), stderr: new EventEmitter() });
   const controller = new AbortController();
   const { runEngine } = load('src/engine.js', {
     './config': { config: { root: '.', binDir: 'bin', logsDir: 'logs', models: { claude: 'mock' } } },
@@ -257,7 +261,7 @@ test('discussion findings use the final response instead of combined diagnostic 
     const log = new EventEmitter(); log.write = () => {}; log.end = () => {};
     fs.createWriteStream = () => log;
     const child = new EventEmitter(); Object.assign(child, { pid: 123, exitCode: null, signalCode: null,
-      stdout: new EventEmitter(), stderr: new EventEmitter() });
+      stdin: inputStream(), stdout: new EventEmitter(), stderr: new EventEmitter() });
     const json = '{"reply":"The boundary test is useful.","proposal":null}';
     const { runEngine } = load('src/engine.js', {
       './config': { config: { root: '.', binDir: 'bin', logsDir: 'logs', models: { claude: 'mock', codex: 'mock' } } },
@@ -283,7 +287,7 @@ test('engine attempt logs join split UTF-8 output, label streams, redact tokens,
   const { load } = require('./helpers');
   const lines = [];
   const log = new EventEmitter(); log.write = (line) => lines.push(line); log.end = () => {};
-  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  const child = new EventEmitter(); child.stdin = inputStream(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   const { runEngine } = load('src/engine.js', {
     './config': { config: { root: '.', binDir: 'bin', logsDir: 'logs', models: { claude: 'mock' } } },
     './guard': { findReal: () => 'mock.exe' },
@@ -301,4 +305,55 @@ test('engine attempt logs join split UTF-8 output, label streams, redact tokens,
   assert.match(lines.join(''), /\[stderr\] warning without newline/);
   assert.match(lines.join(''), /Finished: exit=0; ok/);
   assert.doesNotMatch(lines.join(''), /xoxb-private/);
+});
+
+test('both engines deliver a large UTF-8 prompt intact over stdin with short launch arguments', async () => {
+  const { load } = require('./helpers');
+  const { EventEmitter } = require('node:events');
+  const { spawn } = require('node:child_process');
+  const { createHash } = require('node:crypto');
+  for (const engine of ['claude', 'codex']) {
+    const prompt = 'PR context: caf\u00e9 \u674e\u660e\n'.repeat(10000);
+    const log = new EventEmitter(); log.write = () => {}; log.end = () => {};
+    const { runEngine } = load('src/engine.js', {
+      './config': { config: { root: '.', projects: '.', binDir: 'bin', logsDir: 'logs', models: { claude: 'mock', codex: 'mock' } } },
+      './guard': { findReal: () => 'mock.exe' },
+      'node:fs': { mkdirSync() {}, existsSync: () => false, createWriteStream: () => log },
+      'node:child_process': { spawn(_, args, options) {
+        assert.ok(args.join(' ').length < 2000);
+        assert.ok(!args.includes(prompt));
+        assert.deepEqual(Array.from(options.stdio), ['pipe', 'pipe', 'pipe']);
+        // A real child verifies pipe delivery and EOF without invoking an AI service.
+        return spawn(process.execPath, ['-e', "const h=require('node:crypto').createHash('sha256');process.stdin.on('data',d=>h.update(d));process.stdin.on('end',()=>process.stdout.write(h.digest('hex')));"], options);
+      } },
+    });
+    const result = await runEngine({ engine, effort: 'medium', prompt, folder: '.', jobId: 'large-input' });
+    assert.equal(result.status, 'ok');
+    const input = engine === 'codex' ? `Read and follow AGENTS.md before anything else.\n\n${prompt}` : prompt;
+    assert.equal(result.finalMessage, createHash('sha256').update(input).digest('hex'));
+  }
+});
+
+test('an early CLI exit closing stdin preserves its actual error output', async () => {
+  const { load } = require('./helpers');
+  const { EventEmitter } = require('node:events');
+  const log = new EventEmitter(); log.write = () => {}; log.end = () => {};
+  const child = new EventEmitter();
+  Object.assign(child, { stdin: inputStream(), stdout: new EventEmitter(), stderr: new EventEmitter() });
+  const { runEngine } = load('src/engine.js', {
+    './config': { config: { root: '.', binDir: 'bin', logsDir: 'logs', models: { claude: 'mock' } } },
+    './guard': { findReal: () => 'mock.exe' },
+    'node:fs': { mkdirSync() {}, createWriteStream: () => log },
+    'node:child_process': { spawn: () => {
+      queueMicrotask(() => {
+        child.stdin.emit('error', Object.assign(new Error('broken pipe'), { code: 'EPIPE' }));
+        child.stderr.emit('data', Buffer.from('unknown option --new'));
+        child.emit('close', 1);
+      });
+      return child;
+    } },
+  });
+  const result = await runEngine({ engine: 'claude', prompt: 'test', folder: '.', jobId: 'early-exit' });
+  assert.equal(result.status, 'failed');
+  assert.match(result.output, /unknown option/);
 });

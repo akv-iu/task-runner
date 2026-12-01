@@ -24,8 +24,8 @@ function buildEngineCommand({ engine, effort, prompt, imagePath, cwd, lastMessag
         '--append-system-prompt-file', INSTRUCTIONS,
         '--add-dir', config.projects,
         '--output-format', 'text',
-        prompt,
       ],
+      input: prompt || '',
     };
   }
   if (engine === 'codex') {
@@ -41,8 +41,8 @@ function buildEngineCommand({ engine, effort, prompt, imagePath, cwd, lastMessag
     ];
     if (imagePath) args.push('-i', imagePath);
     // End the variadic image option before the positional prompt.
-    args.push('--', `Read and follow ${INSTRUCTIONS} before anything else.\n\n${prompt}`);
-    return { cmd: 'codex', args };
+    args.push('--', '-');
+    return { cmd: 'codex', args, input: `Read and follow ${INSTRUCTIONS} before anything else.\n\n${prompt || ''}` };
   }
   throw new Error(`unknown engine ${engine}`);
 }
@@ -56,8 +56,7 @@ function classifyExit(code, output) {
   return code === 0 ? 'ok' : 'failed';
 }
 
-// claude is a real .exe; codex is an npm shim, so run its JS entry with node (no shell,
-// so long prompts are passed safely).
+// Codex is an npm shim; launch its JS entry without a shell to preserve arguments.
 function resolveExecutable(name) {
   if (name === 'codex') {
     const shim = findReal('codex', config.binDir);
@@ -98,7 +97,7 @@ async function runEngine(job, { onProgress = () => {}, onSpawn = () => {} } = {}
   signal?.throwIfAborted();
   fs.mkdirSync(config.logsDir, { recursive: true });
   const lastMessageFile = path.join(folder, 'last-message.txt');
-  const { cmd, args } = buildEngineCommand({ engine, effort, prompt, imagePath, cwd, lastMessageFile, readOnly });
+  const { cmd, args, input } = buildEngineCommand({ engine, effort, prompt, imagePath, cwd, lastMessageFile, readOnly });
   const { file, pre } = resolveExecutable(cmd);
   const logPath = path.join(config.logsDir, `${jobId}-${Date.now()}.log`);
   const env = buildEngineEnvironment(process.env, allowedBranch, context);
@@ -148,12 +147,18 @@ async function runEngine(job, { onProgress = () => {}, onSpawn = () => {} } = {}
       if (child?.pid) stop(); else finish(1, error);
     });
     try {
-      child = spawn(file, [...pre, ...args], { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(file, [...pre, ...args], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (error) { finish(1, error); return; }
     child.once('error', (error) => finish(1, error));
     child.once('close', (code) => finish(code));
     child.stdout.on('data', (data) => keep('stdout', data));
     child.stderr.on('data', (data) => keep('stderr', data));
+    // PR discussions can exceed Windows' command-line limit; stdin preserves the whole prompt.
+    child.stdin.on('error', (error) => {
+      // An early CLI exit can close stdin; its exit status/output explains the actual failure.
+      if (error.code !== 'EPIPE' && error.code !== 'ERR_STREAM_DESTROYED') { fatal = error; stop(); }
+    });
+    child.stdin.end(input);
     signal?.addEventListener('abort', stop, { once: true });
     onSpawn(child);
     if (signal?.aborted) stop();

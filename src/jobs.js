@@ -9,10 +9,15 @@ const { createHash } = require('node:crypto');
 const { UsageLimitError } = require('./usage');
 const { newTaskPrompt, fixPrPrompt, discussionPrompt, evidencePrompt, reportPrompt } = require('./prompts');
 const { prReferences, parseFindings } = require('./discussion');
+const { parseCommand } = require('./commands');
+
+// A merged or closed PR cannot be changed; name the request that makes a follow-up PR instead.
+const followUpHint = (pr) => `To change it, send \`ask follow-up to ${pr.repo} #${pr.number}: <what to change>\` and I will propose a new draft PR.`;
 const prsApi = require('./prs');
 const { runCheckPrs, needsFix } = require('./check-prs');
 const { checksScreenshot, testsSummaryImage } = require('./test-shots');
 const { isAfterWeeklyReport, weekTasks, workThisWeek } = require('./report');
+const { recoveryAdvice } = require('./recovery');
 
 const ENGINE_LABEL = {
   claude: 'Claude Opus 5.5',
@@ -84,28 +89,32 @@ function createJobs({ client, state, choices, context }) {
     const run = (e) =>
       runEngine({ ...job, context, signal: signal(), engine: e, jobId: `${job.jobId}-${e}` }, {
         onProgress: (line) => post(`› ${line}`, threadTs).catch(() => {}),
-      });
+      }).catch((error) => { error.engine = e; throw error; });
     let result = await run(engine);
     checkStopped();
     if (result.status === 'limit') throw new UsageLimitError(engine, result.output || '', result.logPath);
     if (result.status === 'auth') {
       const other = engine === 'claude' ? 'codex' : 'claude';
-      const why = result.status === 'limit' ? 'hit its usage limit' : 'is not logged in';
-      const pick = await choices.ask(threadTs, `${ENGINE_LABEL[engine]} ${why}. Continue with ${ENGINE_LABEL[other]}?`, [
+      const pick = await choices.ask(threadTs, `${ENGINE_LABEL[engine]} could not sign in. Continue with ${ENGINE_LABEL[other]}, or choose Save for recovery to fix login first?\n${recoveryAdvice({ code: 'ENGINE_AUTH' }, engine)}`, [
         { label: `Use ${ENGINE_LABEL[other]}`, value: other },
-        { label: 'Stop', value: 'stop' },
+        { label: 'Save for recovery', value: 'stop' },
       ], FALLBACK_WAIT_MS, signal());
       checkStopped();
-      if (!pick || pick === 'stop') return { ...result, engine };
-      await post(`Continuing with ${ENGINE_LABEL[other]}`, threadTs);
-      engine = other;
-      result = await run(other);
-      checkStopped();
-      if (result.status === 'limit') throw new UsageLimitError(engine, result.output || '', result.logPath);
+      if (pick && pick !== 'stop') {
+        await post(`Continuing with ${ENGINE_LABEL[other]}`, threadTs);
+        engine = other;
+        result = await run(other);
+        checkStopped();
+        if (result.status === 'limit') throw new UsageLimitError(engine, result.output || '', result.logPath);
+      }
     }
     if (result.status === 'ok') {
       state.lastEngine = engine;
       state.save();
+    }
+    if (['auth', 'failed'].includes(result.status)) {
+      // Explain recognized failures without posting raw CLI output, which may include private task data.
+      result.recovery = recoveryAdvice({ code: result.status === 'auth' ? 'ENGINE_AUTH' : '', message: result.output || '' }, engine);
     }
     return { ...result, engine };
   }
@@ -124,9 +133,9 @@ function createJobs({ client, state, choices, context }) {
     }
   };
 
-  const resultFailure = (result, res) => res?.blockedReason || (result.status === 'ok'
+  const resultFailure = (result, res) => [res?.blockedReason || (result.status === 'ok'
     ? `Missing or invalid result.json, or its result does not complete this request (log: ${result.logPath})`
-    : `engine finished with status "${result.status}" (log: ${result.logPath})`);
+    : `engine finished with status "${result.status}" (log: ${result.logPath})`), result.recovery].filter(Boolean).join('\n');
 
   async function postTestResults(prs, folder, threadTs, { waitForCi = true } = {}) {
     const statuses = [];
@@ -234,6 +243,8 @@ function createJobs({ client, state, choices, context }) {
       }
       const contextFile = path.join(folder, 'discussion-context.json');
       record.discussionFile = contextFile;
+      // A thread that names a PR the runner worked on can use that task's saved work (e.g. `capture evidence`).
+      record.relatedTaskId ||= state.tasks.findLast(t => t.context && t.prs?.some(p => prContexts.some(c => c.repo === p.repo && c.number === p.number)))?.id;
       const task = state.tasks.find(t => t.id === record.relatedTaskId);
       fs.writeFileSync(contextFile, JSON.stringify({ turns: record.turns, images: record.images, prs: prContexts,
         task: task ? { title: task.title, summary: task.summary, folder: task.folder, prs: task.prs, context: task.context } : null,
@@ -243,7 +254,7 @@ function createJobs({ client, state, choices, context }) {
       const result = await runWithEngine(record.engine, { readOnly: true, effort: 'medium', prompt: discussionPrompt(contextFile),
         imagePath: images[0], cwd: config.projects, folder, jobId: `discussion-${record.id}-${msg.ts}` }, threadTs);
       checkStopped();
-      if (result.status !== 'ok') throw new Error(`Discussion engine stopped: ${result.status} (log: ${result.logPath})`);
+      if (result.status !== 'ok') throw Object.assign(new Error(`Discussion engine stopped: ${result.status} (log: ${result.logPath})\n${result.recovery || ''}`), { engine: result.engine, recovery: Boolean(result.recovery) });
       const findings = parseFindings(result.finalMessage);
       if (ambiguous) findings.proposal = null;
       if (findings.proposal?.pr) {
@@ -256,10 +267,13 @@ function createJobs({ client, state, choices, context }) {
       record.turns.push({ role: 'assistant', text: findings.reply + (findings.proposal ? `\nProposed change: ${findings.proposal.summary}` : '') });
       state.save();
     }
-    const { reply, proposal, engine } = record.analysis;
+    const { reply, proposal, engine, command } = record.analysis;
     const target = proposal?.pr;
+    // Evidence needs a saved task; without one the command would only be refused.
+    const runnable = command && (parseCommand(command, false).type !== 'evidence' || state.tasks.some(t => t.id === record.relatedTaskId && t.context));
+    const hint = runnable ? `\n\nTo do this, reply here with:\n${command}` : '';
     const next = proposal ? `\n\nProposed ${proposal.kind === 'fix' ? 'update to the existing PR' : 'new draft PR'}${target ? ` for ${target.repo} #${target.number} (${target.state})` : ''}:\n${proposal.summary}\n\nReply with questions or corrections, or send exactly \`implement\` to approve this scope. Send \`cancel\` to close the discussion.` : '\n\nReply here to continue with the same selected model, or send `cancel` to close the discussion. No implementation has been approved.';
-    const text = reply + next;
+    const text = reply + hint + next;
     for (let i = 0; i < text.length; i += 3000) {
       checkStopped();
       await client.chat.postMessage({ channel, thread_ts: threadTs, text: text.slice(i, i + 3000), mrkdwn: false, parse: 'none', unfurl_links: false, unfurl_media: false });
@@ -303,7 +317,7 @@ function createJobs({ client, state, choices, context }) {
       if (result.status !== 'ok' || !res || res.status !== 'done') {
         const reason = resultFailure(result, res);
         await post(`Stopped: ${reason}\nWork so far is in ${folder}`, threadTs);
-        return { status: 'blocked', reason };
+        return { status: 'blocked', reason, recovery: result.recovery, engine: result.engine };
       }
     }
     const finalFolder = path.join(config.evidenceRoot, evidenceFolderName(res.prs));
@@ -329,9 +343,13 @@ function createJobs({ client, state, choices, context }) {
 
   // When a number exists in both repos, ask which one.
   async function pickPr(number, threadTs, { repo: targetRepo, includeClosed = false } = {}) {
-    const found = (await prsApi.findPr(number)).filter((p) => (includeClosed || p.state === 'OPEN') && (!targetRepo || p.repo === targetRepo));
+    const all = (await prsApi.findPr(number)).filter((p) => !targetRepo || p.repo === targetRepo);
+    const found = all.filter((p) => includeClosed || p.state === 'OPEN');
     if (!found.length) {
-      await post(`I could not find ${includeClosed ? 'an accessible' : 'an open'} PR #${number} in the selected repos.`, threadTs);
+      // Say why when the PR exists but is merged or closed, and how to change it anyway.
+      const closed = all.length === 1 ? all[0] : null;
+      await post(closed ? `${closed.repo} #${number} is ${closed.state}. ${followUpHint(closed)}`
+        : `I could not find ${includeClosed ? 'an accessible' : 'an open'} PR #${number} in the selected repos.`, threadTs);
       return null;
     }
     if (found.length === 1) return found[0];
@@ -358,7 +376,7 @@ function createJobs({ client, state, choices, context }) {
       checkStopped();
       if (!current) throw new Error(`Could not verify the current state of ${pr.repo} #${pr.number}; no fix was started.`);
       if (current.state !== 'OPEN') {
-        const reason = `${pr.repo} #${pr.number} is ${current.state}; skipped without changing its branch.`;
+        const reason = `${pr.repo} #${pr.number} is ${current.state}; skipped without changing its branch. ${followUpHint(pr)}`;
         await post(reason, threadTs);
         return { status: 'skipped', reason };
       }
@@ -387,7 +405,7 @@ function createJobs({ client, state, choices, context }) {
       if (result.status !== 'ok' || !res || res.status !== 'done' || !res.prs.some((p) => p.repo === pr.repo && p.number === pr.number)) {
         const reason = resultFailure(result, res);
         await post(`Stopped: ${reason}`, threadTs);
-        return { status: 'blocked', reason };
+        return { status: 'blocked', reason, recovery: result.recovery, engine: result.engine };
       }
     }
     if (!task) {
@@ -426,9 +444,9 @@ function createJobs({ client, state, choices, context }) {
       const res = readResult(task.folder, resultName);
       const samePrs = res?.prs?.length === task.prs.length && res.prs.every(p => task.prs.some(saved => saved.repo === p.repo && saved.number === p.number));
       if (result.status !== 'ok' || res?.status !== 'done' || !samePrs) {
-        const reason = res?.blockedReason || `Evidence capture did not produce a valid ${resultName} for the saved PRs (engine: ${result.status}; log: ${result.logPath})`;
+        const reason = [res?.blockedReason || `Evidence capture did not produce a valid ${resultName} for the saved PRs (engine: ${result.status}; log: ${result.logPath})`, result.recovery].filter(Boolean).join('\n');
         await post(`Evidence capture stopped: ${reason}\nExisting PRs and saved work are kept: ${prList(task.prs)}`, threadTs);
-        return { status: 'blocked', reason };
+        return { status: 'blocked', reason, recovery: result.recovery, engine: result.engine };
       }
       Object.assign(task, { evidenceRequestId: record.id, evidenceInstructionCount: instructionCount, evidenceSummary: res.summary, engine: result.engine });
       recordWork(task, `evidence:${record.id}:${instructionCount}`, res.summary || 'Captured evidence for the existing change.');
@@ -492,7 +510,11 @@ function createJobs({ client, state, choices, context }) {
       }, top);
       checkStopped();
       text = result.status === 'ok' ? read(outFile).trim() : '';
-      if (!text) return post('The report was not written. Run `report` to try again.', top);
+      if (!text) {
+        const reason = `The report was not written (log: ${result.logPath || 'see runner logs'}).\n${result.recovery || ''}`;
+        await post(reason, top);
+        return { status: 'blocked', reason, recovery: result.recovery, engine: result.engine };
+      }
       if (request) {
         request.generatedReport = { weekLabel: week.label, text };
         state.save();

@@ -25,7 +25,7 @@ function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetch
     './gmail': { sendSelfReport: async (_state, report) => { emails.push(report); if (mailError) throw new Error('Mail offline'); return { status: 'sent' }; } },
     './pr-media': prMedia || {
       attachTaskMedia: async (prs, folder) => { media.push(['attach', prs.map((p) => p.number), folder]); return 'Attached screenshots.'; },
-      commentFixShots: async (p, folder) => { media.push(['comment', p.number, folder]); return 'Posted screenshot comment.'; },
+      commentFixShots: async (p, folder, _since, _heading, posted) => { media.push(['comment', p.number, posted]); return { text: 'Posted screenshot comment.', hashes: ['abc'] }; },
     },
     ...(checkPrs ? { './check-prs': checkPrs } : {}),
   }, { fetch: async () => fetchResponse || ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }) });
@@ -95,11 +95,27 @@ test('a failed screenshot upload is reported and does not fail the task', async 
   assert.ok(f.posts.some((p) => p.startsWith('Evidence:')));
 });
 
-test('a fix posts its screenshot comment once per request', async () => {
+test('a fix remembers posted screenshots so the next run skips them', async () => {
   const f = fixture();
   await f.jobs.runFix(message, f.pr, '', 'claude');
   await f.jobs.runFix({ ...message, resumed: true }, f.pr, '', 'claude');
-  assert.equal(f.media.filter(([kind]) => kind === 'comment').length, 1);
+  const comments = f.media.filter(([kind]) => kind === 'comment');
+  assert.equal(JSON.stringify(comments.map(([, , posted]) => posted)), JSON.stringify([[], ['abc']]));
+});
+
+test('a failed fix screenshot upload is not remembered, so the next run retries it', async () => {
+  const seen = [];
+  const f = fixture({ prMedia: { attachTaskMedia: async () => '', commentFixShots: async (_p, _f, _s, _h, posted) => { seen.push(posted); throw new Error('gh offline'); } } });
+  await f.jobs.runFix(message, f.pr, '', 'claude');
+  await f.jobs.runFix({ ...message, resumed: true }, f.pr, '', 'claude');
+  assert.equal(JSON.stringify(seen), JSON.stringify([[], []]));
+  assert.ok(f.posts.includes('Could not attach screenshots to GitHub: gh offline'));
+});
+
+test('a failing Slack notice about screenshots does not interrupt delivery', async () => {
+  const f = fixture({ post: async (text) => { if (text === 'Attached screenshots.') throw new Error('Slack down'); } });
+  await f.jobs.runTask({ ...message, files: [{ name: 'task.png', mimetype: 'image/png', url_private_download: 'https://files.slack.com/test' }] }, 'claude');
+  assert.ok(f.posts.some((p) => p.startsWith('Evidence:')));
 });
 
 test('fixing an untracked PR creates a task', async () => {

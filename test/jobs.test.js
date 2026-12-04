@@ -4,8 +4,8 @@ const path = require('node:path');
 const { load, memoryFs, flush } = require('./helpers');
 const { weekRange } = require('../src/week');
 
-function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetchResponse, shotError = false, mail = false, mailError = false, prState = 'OPEN', listMyOpenPrs, checkPrs } = {}) {
-  const fs = memoryFs(), posts = [], uploads = [], runs = [], emails = [];
+function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetchResponse, shotError = false, mail = false, mailError = false, prState = 'OPEN', listMyOpenPrs, checkPrs, prMedia } = {}) {
+  const fs = memoryFs(), posts = [], uploads = [], runs = [], emails = [], media = [];
   const config = { root: 'D:/review', projects: 'D:/review', evidenceRoot: 'D:/review/evidence',
     slack: { channelId: 'C', botToken: 'fake' }, gmail: { sendReports: mail }, healthchecks: {}, repos: [{ key: 'FE', slug: 'o/fe' }] };
   const pr = { repo: 'FE', number: 123, branch: 'Alex_x', isDraft: true, state: prState, url: 'https://github.com/o/fe/pull/123' };
@@ -23,6 +23,10 @@ function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetch
     './test-shots': { checksScreenshot: async (_, file) => { fs.writeFileSync(file, 'image'); if (shotError) throw new Error('browser unavailable'); },
       testsSummaryImage: async (_, file) => fs.writeFileSync(file, 'image') },
     './gmail': { sendSelfReport: async (_state, report) => { emails.push(report); if (mailError) throw new Error('Mail offline'); return { status: 'sent' }; } },
+    './pr-media': prMedia || {
+      attachTaskMedia: async (prs, folder) => { media.push(['attach', prs.map((p) => p.number), folder]); return 'Attached screenshots.'; },
+      commentFixShots: async (p, folder) => { media.push(['comment', p.number, folder]); return 'Posted screenshot comment.'; },
+    },
     ...(checkPrs ? { './check-prs': checkPrs } : {}),
   }, { fetch: async () => fetchResponse || ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }) });
   const jobs = createJobs({ state,
@@ -30,7 +34,7 @@ function fixture({ engine, waitForChecks, prContext, choose, upload, post, fetch
       files: { uploadV2: async (p) => { if (upload) await upload(p); uploads.push(p); } } },
     choices: { ask: choose || (async () => 'claude') },
   });
-  return { jobs, state, fs, config, pr, posts, uploads, runs, emails };
+  return { jobs, state, fs, config, pr, posts, uploads, runs, emails, media };
 }
 const message = { ts: '123.456', thread_ts: '100.000', files: [] };
 
@@ -75,6 +79,27 @@ test('new task delivery still waits for CI', async () => {
   await f.jobs.runTask({ ...message, files: [{ name: 'task.png', mimetype: 'image/png', url_private_download: 'https://files.slack.com/test' }] }, 'claude');
   assert.equal(checkOptions.maxPolls, undefined);
   assert.ok(f.posts.some(p => p.startsWith('Waiting for GitHub checks')));
+});
+
+test('new task attaches the Slack screenshot and results to the PR', async () => {
+  const f = fixture();
+  await f.jobs.runTask({ ...message, files: [{ name: 'task.png', mimetype: 'image/png', url_private_download: 'https://files.slack.com/test' }] }, 'claude');
+  assert.equal(JSON.stringify(f.media.map(([kind, prs]) => [kind, prs])), JSON.stringify([['attach', [123]]]));
+  assert.ok(f.posts.includes('Attached screenshots.'));
+});
+
+test('a failed screenshot upload is reported and does not fail the task', async () => {
+  const f = fixture({ prMedia: { attachTaskMedia: async () => { throw new Error('gh offline'); }, commentFixShots: async () => '' } });
+  await f.jobs.runTask({ ...message, files: [{ name: 'task.png', mimetype: 'image/png', url_private_download: 'https://files.slack.com/test' }] }, 'claude');
+  assert.ok(f.posts.includes('Could not attach screenshots to GitHub: gh offline'));
+  assert.ok(f.posts.some((p) => p.startsWith('Evidence:')));
+});
+
+test('a fix posts its screenshot comment once per request', async () => {
+  const f = fixture();
+  await f.jobs.runFix(message, f.pr, '', 'claude');
+  await f.jobs.runFix({ ...message, resumed: true }, f.pr, '', 'claude');
+  assert.equal(f.media.filter(([kind]) => kind === 'comment').length, 1);
 });
 
 test('fixing an untracked PR creates a task', async () => {

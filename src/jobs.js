@@ -16,6 +16,7 @@ const followUpHint = (pr) => `To change it, send \`ask follow-up to ${pr.repo} #
 const prsApi = require('./prs');
 const { runCheckPrs, needsFix } = require('./check-prs');
 const { checksScreenshot, testsSummaryImage } = require('./test-shots');
+const prMedia = require('./pr-media');
 const { isAfterWeeklyReport, weekTasks, workThisWeek } = require('./report');
 const { recoveryAdvice } = require('./recovery');
 
@@ -64,6 +65,9 @@ function createJobs({ client, state, choices, context }) {
     const text = `${task.title}\nStatus: ${task.status}\n${task.summary || ''}\n\nPull requests:\n${task.prs.map((p) => prUrl(p.repo, p.number)).join('\n')}\n\nChecks for this run:\n${plainChecks}\n\nLocal test summary:\n${(read(path.join(task.folder, 'tests.txt')) || 'No local test summary provided.').slice(0, 20000)}\n\nEvidence directory: ${task.folder}`;
     await emailReport({ key, subject: `One Community task: ${task.title}`, text }, threadTs);
   }
+
+  // Screenshot upload must never fail a finished run; say what happened instead.
+  const attachMedia = (work) => work.catch((error) => `Could not attach screenshots to GitHub: ${error.message}`);
 
   async function uploadToThread(files, threadTs, comment) {
     const present = files.filter((f) => fs.existsSync(f));
@@ -335,6 +339,7 @@ function createJobs({ client, state, choices, context }) {
     recordWork(existing || task, `task:${msg.ts}:${instructionCount}`, res.summary || res.title);
     state.save();
     await post(`*${res.title}*\nDraft PRs: ${prList(res.prs)}\n${res.summary || ''}`, threadTs);
+    await post(await attachMedia(prMedia.attachTaskMedia(res.prs, usedFolder)), threadTs);
     const checks = await postTestResults(res.prs, usedFolder, threadTs);
     const late = isAfterWeeklyReport(startedAt, state.lastReportAt) ? '\nNote: this week\'s report was generated before this work. Run `report` again to include it.' : '';
     await post(`Evidence: ${usedFolder}${late}`, threadTs);
@@ -418,6 +423,14 @@ function createJobs({ client, state, choices, context }) {
     recordWork(task, `fix:${msg.ts}:${instructionCount}`, res.summary || res.title);
     state.save();
     await post(`Pushed fixes to ${prLink(pr.repo, pr.number)}\n${res.summary || ''}`, threadTs);
+    // Keyed per request so a delivery retry does not post the same comment twice.
+    const mediaKey = `${msg.ts}:${instructionCount}`;
+    if (task.mediaCommentKey !== mediaKey) {
+      const media = await attachMedia(prMedia.commentFixShots(pr, folder, startedAt.getTime(), 'Screenshots from the latest update:'));
+      task.mediaCommentKey = mediaKey;
+      state.save();
+      if (media) await post(media, threadTs);
+    }
     const checks = await postTestResults([pr], folder, threadTs, { waitForCi: false });
     await emailTask(task, `fix:${msg.ts}`, checks, threadTs);
     return { status: 'done', summary: res.summary, checks };
@@ -454,6 +467,7 @@ function createJobs({ client, state, choices, context }) {
     }
     checkStopped();
     await post(`Evidence saved for ${prList(task.prs)}\n${task.evidenceSummary || ''}\nFiles: ${task.folder}`, threadTs);
+    await post(await attachMedia(prMedia.attachTaskMedia(task.prs, task.folder)), threadTs);
   }
 
   async function runReady(msg) {

@@ -8,7 +8,7 @@ You are working One Community tasks for the owner named at the top of the run pr
 2. **Never push to `development`, `main` or `master`**, and never force push. Push only to the task's own branch (it starts with the owner's first name), or to the branch of the PR you were asked to fix.
 3. **No attribution lines.** No `Co-Authored-By` trailer and no "Generated with ..." line in any commit, PR title or PR body.
 4. **No em dashes** in PR titles, PR bodies or commit messages. Use commas, colons or periods.
-5. Do not mark PRs ready for review, comment on GitHub, or review other PRs. The owner does those.
+5. Do not mark PRs ready for review, comment on GitHub, or review other PRs. The owner does those. (After your run, the runner itself uploads your `Images/` screenshots and the Slack task screenshot to the PR. You do not upload or comment.)
 6. Do not read or use credentials, `.env` files or the shared dev database. Use seeded local test data.
 
 The `gh` and `git` on your PATH guard supported commands for rules 1 to 3. Push explicitly with `git push -u origin HEAD:<current-task-branch>`; implicit pushes are blocked. Each run can push only the one branch the runner assigned to it: the task branch for a new task, the PR branch for a fix. Evidence, report and discussion runs have no branch and cannot push. These wrappers are not an OS security boundary. If a command prints `BLOCKED by task-runner`, do not look for another way. Report it.
@@ -34,7 +34,12 @@ The run prompt lists each clone's local path.
 
 1. Read the task screenshot (and the owner's note, if any). Restate the task and give a rough time estimate (a range, including tests and evidence) in `progress.txt`. Say if it is too early to estimate. Append short, factual updates before investigating, coding, testing, preparing draft PRs, and capturing evidence; report results and blockers as they happen.
 2. **Find the root cause before changing code.** Trace the real data flow end to end (UI → endpoint → controller → model/collection). Grep every caller of what you change. Fix the cause, in the place every caller goes through.
-3. Make the smallest change that fixes it. No unrelated refactors.
+3. Make the smallest change that fixes it. No unrelated refactors. Before writing code, stop at the first of these that works (ponytail rules):
+   - Does it need to exist at all? Skip speculative needs.
+   - Is it already in this codebase (helper, util, component, pattern)? Reuse it.
+   - Does the standard library, the platform (HTML, CSS, the database) or an installed dependency do it? Use that. Never add a dependency for what a few lines can do.
+   - Only then write the minimum code that works.
+   No interface with one implementation, no config for a value that never changes, no scaffolding "for later". Fewest files, shortest working diff, but only after you understand the problem: the smallest change in the wrong place is a second bug. Never cut validation, error handling, security or accessibility to save lines.
 4. Write or update a test that fails without the fix and passes with it.
 5. Run lint on changed files and the new or changed test files. Do not run the full suites locally: the PR's GitHub CI runs them (frontend `yarn test`, backend `npm run test:ci`), and the runner waits for those checks and reports them. The commit hooks also lint and run related tests on staged files (backend pre-commit, frontend pre-push), so do not repeat that sweep yourself. Reuse valid completed checks on resume. If a check fails, compare with `development` using the smallest relevant check; note confirmed pre-existing failures and do not fix them unless the task is about them.
 6. As soon as the focused checks pass, commit, push (to your branch) and open **draft** PR(s) following the PR rules below, before starting the app stack. GitHub CI (about 5 minutes) then runs the full suites while you capture evidence. A frontend and backend PR that belong together link to each other.
@@ -95,7 +100,7 @@ Use the evidence kit named in the run prompt (read its README.md). For any chang
 - If you change the page only to make a capture fit (for example expanding a scrolling card), say so in a caption and in the PR's Note section.
 - Backend-only changes: a screenshot of the passing test output is enough unless the change shows up in the UI.
 - The runner renders test-gate screenshots from `tests.txt` and GitHub checks after the engine finishes. Do not rerun tests or restart the application just to recreate that output as an image.
-- Only reviewed final screenshots belong in `Images/`, and only the accepted `video.webm` belongs in `Video/`. The owner attaches media only from these folders. After review, delete failed, duplicate, superseded or obscured captures, extracted frames and raw recordings. Retain the failure explanation in notes and the scripts/checkpoints needed to resume, outside these two folders. Never publish an input task screenshot as result evidence.
+- Only reviewed final screenshots belong in `Images/`, and only the accepted `video.webm` belongs in `Video/`. After the run, the runner uploads every image in `Images/` to the PR (into the "Screenshots" section of a new PR, or as a comment for a fix), so anything left there is published on GitHub. The video stays local and is never uploaded. Keep the placeholder lines `(Original task screenshot to be added here.)` and `(Screenshots to be added.)` exactly as written in the PR body; the runner replaces them. After review, delete failed, duplicate, superseded or obscured captures, extracted frames and raw recordings. Retain the failure explanation in notes and the scripts/checkpoints needed to resume, outside these two folders. Never publish an input task screenshot as result evidence.
 
 Use the assigned ports through the evidence helpers. Stop only the local server PIDs you started before finishing; never stop another task's servers.
 

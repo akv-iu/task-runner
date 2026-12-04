@@ -9,7 +9,7 @@ const BODY = '# Original task\n\n(Original task screenshot to be added here.)\n\
 
 // Fake gh. `lookup` controls the repo lookup: 'ok', 'missing' (404) or 'offline'.
 // `existing` lists contents paths already in the media repo. `bodies` are returned by successive pr views.
-function setup({ bodies = [BODY], lookup = 'ok', branch = 'main', putError, existing = [] } = {}) {
+function setup({ bodies = [BODY], lookup = 'ok', branch = 'main', putError, existing = [], comments = '', onPut } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-media-test-'));
   fs.mkdirSync(path.join(folder, 'Images'));
   fs.writeFileSync(path.join(folder, 'task.png'), 'task');
@@ -32,9 +32,11 @@ function setup({ bodies = [BODY], lookup = 'ok', branch = 'main', putError, exis
     if (cmd === 'api' && args[1] === '-X') {
       const input = JSON.parse(fs.readFileSync(args[args.indexOf('--input') + 1], 'utf8'));
       puts.push({ path: args[3], branch: input.branch });
+      onPut?.();
       if (putError) throw new Error(putError);
       return '';
     }
+    if (cmd === 'api' && args[1].endsWith('/comments')) return comments;
     if (cmd === 'api') {
       const file = args[1].replace(/\?ref=.*/, '').replace('repos/alex/pr-media/contents/', '');
       if (existing.some((e) => file.endsWith(e))) return 'sha\n';
@@ -127,4 +129,32 @@ test('fix comment skips old and already posted screenshots', async () => {
   // A follow-up whose cutoff still predates dark.png must not post it again.
   const again = await s.media.commentFixShots(pr, s.folder, Date.now() - 1000, 'Shots:', first.hashes);
   assert.equal(again.text, '');
+});
+
+test('Stop during an upload publishes nothing to the PR', async () => {
+  const controller = new AbortController();
+  const s = setup({ onPut: () => controller.abort() });
+  await assert.rejects(s.media.attachTaskMedia([pr], s.folder, { signal: controller.signal }), /abort/i);
+  assert.equal(s.edited(), undefined);
+
+  const c = new AbortController();
+  const fix = setup({ onPut: () => c.abort() });
+  fs.writeFileSync(path.join(fix.folder, 'Images', 'dark.png'), 'dark');
+  await assert.rejects(fix.media.commentFixShots(pr, fix.folder, 0, 'Shots:', [], { signal: c.signal }), /abort/i);
+  assert.equal(fix.commented(), undefined);
+});
+
+test('a retry finds a comment GitHub already accepted and does not repost it', async () => {
+  const first = setup();
+  const posted = await first.media.commentFixShots(pr, first.folder, 0, 'Shots:');
+  const marker = first.commented().match(/<!-- pr-media:[\w-]+ -->/)[0];
+
+  const retry = setup({ comments: `Shots:
+
+<img />
+${marker}
+` });
+  const again = await retry.media.commentFixShots(pr, retry.folder, 0, 'Shots:');
+  assert.equal(retry.commented(), undefined);
+  assert.equal(JSON.stringify(again.hashes), JSON.stringify(posted.hashes));
 });

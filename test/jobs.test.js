@@ -113,8 +113,10 @@ test('a failed fix screenshot upload is not remembered, so the next run retries 
 });
 
 test('a failing Slack notice about screenshots does not interrupt delivery', async () => {
-  const f = fixture({ post: async (text) => { if (text === 'Attached screenshots.') throw new Error('Slack down'); } });
+  let failed = false;
+  const f = fixture({ post: async ({ text }) => { if (text === 'Attached screenshots.') { failed = true; throw new Error('Slack down'); } } });
   await f.jobs.runTask({ ...message, files: [{ name: 'task.png', mimetype: 'image/png', url_private_download: 'https://files.slack.com/test' }] }, 'claude');
+  assert.ok(failed);
   assert.ok(f.posts.some((p) => p.startsWith('Evidence:')));
 });
 

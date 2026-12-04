@@ -69,7 +69,8 @@ function createJobs({ client, state, choices, context }) {
   // Screenshots are optional delivery: neither the upload nor its Slack notice may fail a finished run.
   const mediaError = (error) => `Could not attach screenshots to GitHub: ${error.message}`;
   async function postMedia(work, threadTs) {
-    const text = await work.catch(mediaError);
+    // A Stop is not a media failure: let it end the run like everywhere else.
+    const text = await work.catch((error) => { checkStopped(); return mediaError(error); });
     if (text) await post(text, threadTs).catch(() => {});
   }
 
@@ -343,7 +344,7 @@ function createJobs({ client, state, choices, context }) {
     recordWork(existing || task, `task:${msg.ts}:${instructionCount}`, res.summary || res.title);
     state.save();
     await post(`*${res.title}*\nDraft PRs: ${prList(res.prs)}\n${res.summary || ''}`, threadTs);
-    await postMedia(prMedia.attachTaskMedia(res.prs, usedFolder), threadTs);
+    await postMedia(prMedia.attachTaskMedia(res.prs, usedFolder, { signal: signal() }), threadTs);
     const checks = await postTestResults(res.prs, usedFolder, threadTs);
     const late = isAfterWeeklyReport(startedAt, state.lastReportAt) ? '\nNote: this week\'s report was generated before this work. Run `report` again to include it.' : '';
     await post(`Evidence: ${usedFolder}${late}`, threadTs);
@@ -429,7 +430,7 @@ function createJobs({ client, state, choices, context }) {
     await post(`Pushed fixes to ${prLink(pr.repo, pr.number)}\n${res.summary || ''}`, threadTs);
     // Posted screenshots are remembered by content hash, saved only after the comment succeeds,
     // so retries and follow-ups never repost an unchanged image and a failed upload is retried.
-    await postMedia(prMedia.commentFixShots(pr, folder, startedAt.getTime(), 'Screenshots from the latest update:', task.postedShots || [])
+    await postMedia(prMedia.commentFixShots(pr, folder, startedAt.getTime(), 'Screenshots from the latest update:', task.postedShots || [], { signal: signal() })
       .then(({ text, hashes }) => {
         if (hashes.length) { task.postedShots = [...(task.postedShots || []), ...hashes]; state.save(); }
         return text;
@@ -470,7 +471,7 @@ function createJobs({ client, state, choices, context }) {
     }
     checkStopped();
     await post(`Evidence saved for ${prList(task.prs)}\n${task.evidenceSummary || ''}\nFiles: ${task.folder}`, threadTs);
-    await postMedia(prMedia.attachTaskMedia(task.prs, task.folder), threadTs);
+    await postMedia(prMedia.attachTaskMedia(task.prs, task.folder, { signal: signal() }), threadTs);
   }
 
   async function runReady(msg) {
